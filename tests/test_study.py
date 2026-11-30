@@ -18,11 +18,10 @@ def test_case_changes_are_isolated_and_cda_is_total():
 
 def test_injector_cd_is_a_study_input():
     from hrap.engine.study import allowed_inputs
-    from hrap.io.config import injector_cd
 
     cfg = bundled_motor("Rattworks_K240")
     c = case_cfg(cfg, [("inj_Cd", 0.42)], None)
-    assert injector_cd(c) == pytest.approx(0.42)
+    assert c["inj_Cd"] == pytest.approx(0.42)
     assert "inj_Cd" in allowed_inputs(["Shifting OF"], "throat")
     assert "inj_Cd" not in allowed_inputs(["Shifting OF"], "inj_CdA")
 

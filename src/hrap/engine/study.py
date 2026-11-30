@@ -14,7 +14,7 @@ import numpy as np
 from hrap.engine.sim import run
 from hrap.engine.sizing import SizingTargets, size_motor
 from hrap.engine.summary import summarize
-from hrap.io.config import _grain_geometry, clone_cfg, injector_cd, injector_cda_curve, resolve
+from hrap.io.config import _grain_geometry, clone_cfg, injector_cda_curve, resolve
 from hrap.units import to_si
 
 
@@ -26,7 +26,7 @@ def _set_length(key: str) -> Callable[[dict, float], None]:
 
 def _set_cd(cfg: dict, value: float):
     """A constant injector Cd, in place of any CdA curve."""
-    cfg.update(inj_Cd=value, inj_Cd_HEM=None, sw_cd_from_geometry=False, inj_cda_curve=None)
+    cfg.update(inj_Cd=value, inj_Cd_HEM=None, inj_cda_curve=None)
 
 
 def _set_cda(cfg: dict, value: float):
@@ -70,7 +70,7 @@ def total_cda(cfg: dict) -> float:
     if (curve := injector_cda_curve(cfg)) is not None:
         return float(np.interp(0.0, *curve))
     D = _current_length("inj_D")(cfg)
-    return int(cfg["inj_N"]) * 0.25 * math.pi * D ** 2 * injector_cd(cfg)
+    return int(cfg["inj_N"]) * 0.25 * math.pi * D ** 2 * float(cfg["inj_Cd"])
 
 
 def _sizing(cfg: dict, P_cmbr: float | None, start_OF: float | None, grain_tables=None):
@@ -97,7 +97,7 @@ def _current_temperature(cfg: dict) -> float:
 INPUTS: dict[str, Input] = {
     "throat": Input("Throat", "length", lambda c, v: c.update(noz_thrt=v, noz_thrt_unit="m"), _current_length("noz_thrt")),
     "inj_CdA": Input("Injector CdA (total)", "area", _set_cda, total_cda),
-    "inj_Cd": Input("Injector Cd", None, _set_cd, injector_cd),
+    "inj_Cd": Input("Injector Cd", None, _set_cd, lambda c: float(c["inj_Cd"])),
     "grain_L": Input("Grain length", "length", _set_length("grn_L"), _current_length("grn_L"),
                      fixed_OF_note="With a fixed O/F the fuel flow is forced, so this only changes the end port and burnout."),
     "port_D": Input("Starting port", "length", _set_length("grn_ID"), _current_length("grn_ID"),

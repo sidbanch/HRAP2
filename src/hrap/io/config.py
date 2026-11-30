@@ -11,7 +11,6 @@ from typing import Any
 import numpy as np
 
 from hrap.engine.nox import nox
-from hrap.engine.swirl import swirl_cd
 from hrap.engine.types import Settings, State
 from hrap.io.propellant import load_propellant
 from hrap.layout import (
@@ -102,15 +101,6 @@ def default_cfg() -> dict[str, Any]:
         "inj_D_unit": "in",
         "inj_N": 3,
         "inj_Cd": 0.361,
-        "inj_type": "Holes",  # "Holes", or "Swirler": inj_D is then the exit orifice and inj_N the swirler count
-        "sw_ports": 2,
-        "sw_D_port": 0.0625,
-        "sw_D_port_unit": "in",
-        "sw_R_in": 0.094,  # swirler axis to each inlet port's axis
-        "sw_R_in_unit": "in",
-        "sw_cd_from_geometry": True,
-        "sw_xi": 0.0,  # swirler inlet loss (Bazarov); 0 is the ideal theory
-        "ptc_stock": False,  # the swirler exit is a stock PTC, whose inj_D is the clean hole it flows like
         "P_cmbr_max": 500.0,  # chamber design limit (absolute); the sweep, sizing and runs check against it
         "P_cmbr_max_unit": "psi",
         "vnt_state": "Internal",
@@ -196,14 +186,6 @@ def _mass(cfg: dict[str, Any], name: str, default: float = 0.0) -> float:
         return default
     unit = cfg.get(f"{name}_unit") or "kg"
     return float(cfg[name]) * to_si(1.0, unit, "mass")
-
-
-def injector_cd(cfg: dict[str, Any]) -> float:
-    """The injector Cd: typed in, or worked out from a swirler's geometry."""
-    if cfg.get("inj_type") == "Swirler" and cfg.get("sw_cd_from_geometry", True):
-        return swirl_cd(_len(cfg, "inj_D"), int(cfg["sw_ports"]), _len(cfg, "sw_D_port"), _len(cfg, "sw_R_in"),
-                        float(cfg.get("sw_xi") or 0.0))
-    return float(cfg["inj_Cd"])
 
 
 def injector_cda_curve(cfg: dict[str, Any]) -> np.ndarray | None:
@@ -342,7 +324,7 @@ def resolve(cfg: dict[str, Any], get_sat_props=None, *, grain_tables=None) -> tu
         noz_ER = float(cfg["noz_ex"])
 
     inj_D = cfg["inj_D"] * to_si(1.0, cfg["inj_D_unit"], "length")
-    inj_Cd = injector_cd(cfg)
+    inj_Cd = float(cfg["inj_Cd"])
     inj_CdA_curve = injector_cda_curve(cfg)
     inj_CdA = (0.25 * math.pi * inj_D ** 2 * inj_Cd if inj_CdA_curve is None else
                float(np.interp(0.0, *inj_CdA_curve)) / int(cfg["inj_N"]))

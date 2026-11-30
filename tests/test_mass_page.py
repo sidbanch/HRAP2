@@ -52,7 +52,6 @@ def test_motor_tab_internal_length_sets_volume_and_cd_can_replace_cda(tmp_path):
     win = MainWindow(prefs)
     try:
         sp = win.sizing_page
-        sp.inj_type.setCurrentText("Holes")
         sp.tank_D.set_si(0.10, "length")
         sp.tank_L.set_si(0.50, "length")
         sp._on_tank_length()

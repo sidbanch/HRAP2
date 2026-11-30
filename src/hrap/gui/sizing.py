@@ -17,7 +17,6 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
-    QMessageBox,
     QProgressBar,
     QPushButton,
     QScrollArea,
@@ -29,10 +28,8 @@ from PySide6.QtWidgets import (
 
 from hrap.engine.nox import nox, saturation_temperature
 from hrap.engine.sizing import Sizing, SizingTargets, size_motor
-from hrap.engine.swirl import swirl_A, swirl_cd, swirl_exit_D, swirl_fill, swirl_sensitivity, swirl_xi
 from hrap.gui.cda_curve import CdaCurve
 from hrap.gui.sizing_viz import GrainSketch, InjectorSketch, NozzleSketch
-from hrap.gui.swirler_options import Layout, SwirlerOptions, Target, drilled_layout
 from hrap.gui.widgets import (
     CARD_GAP,
     COLUMN_GAP,
@@ -50,7 +47,7 @@ from hrap.gui.widgets import (
     card_frame,
     page_layout,
 )
-from hrap.io.config import chamber_limit, injector_cd
+from hrap.io.config import chamber_limit
 from hrap.io.propellant import list_propellants, load_propellant
 from hrap.units import (
     AREA_ITEMS,
@@ -63,13 +60,6 @@ from hrap.units import (
     from_si,
     to_si,
 )
-
-# m, a very rough estimate. A stock 1/4 in PTC has a 0.188 in hex inside, but its tube stop and collet restrict more:
-# HPS01-1's liquid ran out at 5.8 s in the fire video when its four swirlers (6 × 0.100 in holes, offset guessed at
-# 0.10 in) exit through a clean hole this size, with the team-standard SPI model, the burn-rate law, tank cooling and
-# the tube's measured 3.655 in bore over 45 in (0.118 in with Dyer κ 1). One video timing, so a cold flow of a bare
-# stock PTC should replace it.
-STOCK_PTC_D = 0.097 * 0.0254
 
 
 class LoadStopped(Exception):
@@ -193,10 +183,7 @@ class SizingPage(QWidget):
         self._result: Sizing | None = None
         self._built: Sizing | None = None  # the current motor, at the start of the burn
         self._cfg: dict | None = None
-        self._layout: Layout | None = None  # the swirler drilled for the flow, when a burn time or O/F sets it
-        self._port_error = ""
         self._loading = False
-        self._swirler = False
         self.grain_geom = None  # the loaded STL grain (GrainGeometry)
         self._grain_request: tuple | None = None  # what grain_geom is, or is loading, for
         self._grain_error = ""
@@ -229,7 +216,7 @@ class SizingPage(QWidget):
                                   "The real burn runs a little longer, because the flow drops as the tank cools.")
         self.size_from = PlainComboBox()
         self.size_from.addItems(["Manual", "For liquid burn time", "For O/F"])
-        self.size_from.setToolTip("Manual: use the holes or swirlers you enter.\n"
+        self.size_from.setToolTip("Manual: use the holes you enter.\n"
                                   "For liquid burn time: size the injector to empty the liquid in that time.\n"
                                   "For O/F: size the injector for the starting O/F, with the grain length you enter.")
         self.holes = PlainSpinBox()
@@ -386,52 +373,11 @@ class SizingPage(QWidget):
                                  "Changes over the burn: a table of total CdA against time sets it instead, to reproduce a\n"
                                  "fire whose injector flow fell (or rose) as it burned.")
         self.cda_curve = CdaCurve()
-        self.inj_type = PlainComboBox()
-        self.inj_type.addItems(["Holes", "Swirler"])
-        self.inj_type.setToolTip("Holes: straight drilled holes.\n"
-                                 "Swirler: tangential ports spin the nitrous in a small chamber before the exit orifice.")
-        self.sw_ports = PlainSpinBox()
-        self.sw_ports.setRange(1, 12)
-        self.sw_D_port = UnitRow(LENGTH_ITEMS, "in", 4)
-        self.sw_R_in = UnitRow(LENGTH_ITEMS, "in", 4)
-        self.sw_ports.setToolTip("Holes drilled tangentially into the swirler plug.")
-        self.sw_D_port.setToolTip("Drill size of each swirler hole.")
-        self.sw_R_in.setToolTip("Distance from the swirler's axis to each hole's axis. For holes tangent to the\n"
-                                "plug's bore, it's the bore radius minus half a hole.")
-        self.ptc_stock = QCheckBox("Stock")
-        self.ptc_stock.setToolTip("A stock 1/4 in PTC. Its insides restrict more than its 0.188 in hex, so it's entered as\n"
-                                  "the clean hole it flows like. Untick it for a PTC bored out to a size.")
-        self.ptc_stock.toggled.connect(self._on_ptc_stock)
-        self.sw_xi = PlainDoubleSpinBox()
-        self.sw_xi.setRange(0, 100)
-        self.sw_xi.setDecimals(2)
-        self.sw_xi.setToolTip("Pressure lost entering the swirler holes, as a share of the jets' velocity pressure (Bazarov's ξ).\n"
-                              "0 is the ideal theory, which flows the most, so holes sized with it come out small.\n"
-                              "A sharp drilled hole is about 1.4. It matters most when the holes are small next to the exit.\n"
-                              "Fit it to a cold flow of the swirler.")
-        self.sw_CdA_meas = UnitRow(AREA_ITEMS, "in^2", 5)
-        self.sw_CdA_meas.setToolTip("One swirler's CdA from a cold flow: water flow ÷ √(2 × 998 kg/m³ × ΔP), with ΔP read right\n"
-                                    "at the injector. If the cold flow gives a Cd on the exit area, CdA = Cd × exit area.")
-        self.sw_CdA_meas.spin.setSpecialValueText("none yet")  # optional: only once a cold flow measures one
-        fit = self._fit_btn = QPushButton("Fit")
-        fit.setToolTip("Stock ticked: set what the stock PTC acts like, keeping ξ.\n"
-                       "Bored PTC: set the inlet loss ξ, keeping the bore.\n"
-                       "Either way the swirl theory then gives the measured CdA.")
-        fit.setEnabled(False)
-        fit.clicked.connect(self._on_fit)
-        self.sw_CdA_meas.spin.valueChanged.connect(lambda cda: fit.setEnabled(cda > 0))
-        self.sw_cd_geom = QCheckBox("From geometry")
-        self.sw_cd_geom.setToolTip("Work the swirler's Cd out from its geometry (Abramovich's theory for an ideal liquid).\n"
-                                   "Untick it to type a CdA measured in a cold flow.")
+        self.hole_D.setToolTip("Diameter of each injector hole. The Cd is on this hole's area.")
         inj_form = FieldGrid()
         inj_form.add("Sizing", self.size_from)
-        inj_form.add("Type", self.inj_type)
         self._holes_row = inj_form.add("Hole count", self.holes)
-        self._hole_D_row = inj_form.add("Hole diameter", beside(self.hole_D, self.ptc_stock), span=True)
-        ports_row = inj_form.add("Swirler holes", self.sw_ports)
-        self._sw_D_port_row = inj_form.add("Hole diameter", self.sw_D_port)
-        self._swirler_rows = [*ports_row, *inj_form.add("Hole offset", self.sw_R_in), *inj_form.add("Inlet loss (ξ)", self.sw_xi),
-                              *inj_form.add("Measured CdA", beside(self.sw_CdA_meas, fit), span=True)]
+        inj_form.add("Hole diameter", self.hole_D)
         cd_entry = QWidget()
         cd_lay = QHBoxLayout(cd_entry)
         cd_lay.setContentsMargins(0, 0, 0, 0)
@@ -439,7 +385,6 @@ class SizingPage(QWidget):
         cd_lay.addWidget(self.inj_CdA, 1)
         cd_lay.addWidget(self.inj_Cd, 1)
         cd_lay.addWidget(self.cd_as)
-        cd_lay.addWidget(self.sw_cd_geom)
         self.inj_Cd.hide()
         inj_form.add("Injector flow", self.inj_flow)
         self._cd_row = inj_form.add("CdA per hole", cd_entry, span=True)
@@ -448,14 +393,8 @@ class SizingPage(QWidget):
         inj_form.add("Flow model", self.inj_model)
         self._hem_row = inj_form.add("HEM Cd", beside(self.inj_Cd_HEM, self.hem_same), span=True)
         self._dyer_row = inj_form.add("Dyer κ", self.dyer_kappa)
-        self.show_layouts = QPushButton("Show")
-        self.show_layouts.setCheckable(True)
-        self.show_layouts.setToolTip("Swirler hole drills that give the target flow through this PTC bore.")
-        self.show_layouts.toggled.connect(lambda _on: self._show_size_from_rows())
-        self._layouts_row = inj_form.add("Drill layouts", self.show_layouts)
         self.injector = Card("Injector", ["Oxidizer flow", "Injector ΔP", "Stiffness (ΔP / Pc)", "Flow per hole",
-                                          "Holes", "Total CdA", "Hole drill", "Swirler Cd", "Limits the flow",
-                                          "Liquid lasts"],
+                                          "Holes", "Total CdA", "Liquid lasts"],
                              InjectorSketch(), inj_form, sketch_over_results=True)
 
         self.noz_Cd = PlainDoubleSpinBox()
@@ -561,7 +500,7 @@ class SizingPage(QWidget):
         self.error.hide()
         self.apply_btn = QPushButton("Apply to motor")
         self.apply_btn.setObjectName("runButton")
-        self.apply_btn.setToolTip("Set the motor's throat, expansion ratio, hole count, swirler holes and grain length to the sized ones.")
+        self.apply_btn.setToolTip("Set the motor's throat, expansion ratio, hole count and grain length to the sized ones.")
         self.apply_btn.clicked.connect(self.apply)
         self.apply_summary = QLabel("")
         self.apply_summary.setWordWrap(True)
@@ -575,11 +514,6 @@ class SizingPage(QWidget):
         buttons.addWidget(self.apply_summary, 1)
         buttons.addWidget(self.revert_btn)
         buttons.addWidget(self.apply_btn)
-        self.swirler_options = SwirlerOptions()
-        self.swirler_options.picked.connect(self._on_layout_picked)
-        injector_layout = self.injector.layout()
-        injector_layout.insertWidget(injector_layout.count() - 1, self.swirler_options)  # above the card's closing stretch
-
 
         # Two columns of about the same height; the last card in each takes up any difference.
         left_column = QWidget()
@@ -619,13 +553,12 @@ class SizingPage(QWidget):
         for spin in (self.P_cmbr.spin, self.burn_time, self.OF):
             spin.valueChanged.connect(self.refresh)
         self.P_cmbr.unit.currentTextChanged.connect(self.refresh)
-        for w in (self.P_limit, self.tank_T, self.vent_D, self.rho, self.hole_D, self.inj_CdA,
-                  self.sw_D_port, self.sw_R_in,
-                  self.port_D, self.grain_OD, self.grain_L, self.pre_L, self.post_L, self.Pa, self.throat_D):
+        for w in (self.P_limit, self.tank_T, self.vent_D, self.rho, self.hole_D, self.inj_CdA, self.port_D, self.grain_OD,
+                  self.grain_L, self.pre_L, self.post_L, self.Pa, self.throat_D):
             w.spin.valueChanged.connect(self._on_motor_edited)
             w.unit.currentTextChanged.connect(self._on_motor_edited)
-        for spin in (self.fill, self.vent_Cd, self.prop_a, self.prop_n, self.prop_m, self.const_OF, self.cstar, self.sw_xi,
-                     self.inj_Cd, self.inj_Cd_HEM, self.dyer_kappa, self.holes, self.sw_ports, self.noz_Cd, self.noz_eff, self.noz_ER):
+        for spin in (self.fill, self.vent_Cd, self.prop_a, self.prop_n, self.prop_m, self.const_OF, self.cstar,
+                     self.inj_Cd, self.inj_Cd_HEM, self.dyer_kappa, self.holes, self.noz_Cd, self.noz_eff, self.noz_ER):
             spin.valueChanged.connect(self._on_motor_edited)
         self.stl_voxel.valueChanged.connect(self._on_motor_edited)
         self.tank_L.spin.valueChanged.connect(self._on_tank_length)
@@ -637,10 +570,10 @@ class SizingPage(QWidget):
         self.cd_as.currentIndexChanged.connect(self._on_cd_mode)
         self.inj_flow.currentIndexChanged.connect(self._on_inj_flow)
         self.cda_curve.edited.connect(self._on_motor_edited)
-        for combo in (self.vent, self.inj_type, self.inj_model, self.reg_model, self.stl_unit):
+        for combo in (self.vent, self.inj_model, self.reg_model, self.stl_unit):
             combo.currentIndexChanged.connect(self._on_motor_edited)
         self.grain_shape.currentIndexChanged.connect(self._on_motor_edited)
-        for box in (self.sw_cd_geom, self.hem_same, self.ends_burn):
+        for box in (self.hem_same, self.ends_burn):
             box.toggled.connect(self._on_motor_edited)
         self.size_from.currentIndexChanged.connect(self._on_size_from)
         self.grain_from.currentIndexChanged.connect(self._on_size_from)
@@ -667,34 +600,18 @@ class SizingPage(QWidget):
     def _fixed_nozzle(self) -> bool:
         return self.nozzle_from.currentIndex() == 0
 
-    def _solve_port(self) -> bool:
-        """A burn time or O/F sets the flow, and the swirler's inlet port size is sized to it."""
-        return self._swirler and not self._by_holes()
-
     def _show_size_from_rows(self):
-        solve = self._solve_port()
         for w in self._burn_time_row:
             w.setVisible(self._by_burn_time())
         for w in self._holes_row:
             w.setVisible(self._by_holes())
-        for w in self._swirler_rows:
-            w.setVisible(self._swirler)
-        for w in self._sw_D_port_row:
-            w.setVisible(self._swirler and not solve)
         curve = self._curve()
         for w in self._cd_row:
-            w.setVisible(not solve and not curve)
+            w.setVisible(not curve)
         for w in self._curve_row:
             w.setVisible(curve)
-        self.injector.show_row("Flow per hole", not solve and not curve)
-        self.injector.show_row("Holes", not solve and not self._by_holes())  # with a chosen count it's an input
-        self.injector.show_row("Hole drill", solve)
-        self.injector.show_row("Swirler Cd", solve)
-        self.injector.show_row("Limits the flow", self._swirler)
-        for w in self._layouts_row:
-            w.setVisible(solve)
-        self.swirler_options.setVisible(solve and self.show_layouts.isChecked())
-        self.show_layouts.setText("Hide" if self.show_layouts.isChecked() else "Show")
+        self.injector.show_row("Flow per hole", not curve)
+        self.injector.show_row("Holes", not self._by_holes())  # with a chosen count it's an input
         for w in self._OF_row:
             w.setVisible(not self._by_length() or self._by_OF())
         self.grain_from.setEnabled(not self._by_OF())  # an O/F-sized flow needs a set grain length
@@ -776,48 +693,18 @@ class SizingPage(QWidget):
         self.motor_edited.emit()
 
     def _sync_motor_rows(self):
-        """Show the rows the injector type, flow model and vent use, and fill in the Cds that follow from others."""
-        self._swirler = swirler = self.inj_type.currentText() == "Swirler"
-        self._holes_row[0].setText("Swirler count" if swirler else "Hole count")
-        stock = swirler and self.ptc_stock.isChecked()
-        rough = stock and abs(self.hole_D.si("length") - STOCK_PTC_D) < 1e-6  # still the fire-video estimate
-        self._hole_D_row[0].setText("Stock PTC acts like (rough)" if rough else "Stock PTC acts like" if stock else
-                                    "PTC bore" if swirler else "Hole diameter")
-        self.hole_D.setToolTip(
-            f"The clean hole a stock PTC flows like. {STOCK_PTC_D / 0.0254:.3f} in is a very rough estimate, fit to HPS01-1's\n"
-            "liquid running out at 5.8 s in the fire video, with a guessed hole offset. Replace it with a cold flow\n"
-            "of a bare stock PTC (Measured CdA, then Fit)." if stock else
-            "The PTC fitting's bore after the swirler: the narrowest point the swirling flow leaves through." if swirler else
-            "Diameter of each injector hole.")
-        self.ptc_stock.setVisible(swirler)
-        self.injector.labels["Flow per hole"].setText("Flow per swirler" if swirler else "Flow per hole")
-        self.injector.labels["Holes"].setText("Swirlers" if swirler else "Holes")
-        self.sw_cd_geom.setVisible(swirler)
+        """Show the rows the flow model and vent use, and fill in the Cds that follow from others."""
         as_cd = self.cd_as.currentText() == "Cd"
-        noun = "swirler" if swirler else "hole"
-        self._cd_row[0].setText(f"Cd per {noun}" if as_cd else f"CdA per {noun}")
+        self._cd_row[0].setText("Cd per hole" if as_cd else "CdA per hole")
         self.inj_Cd.setVisible(as_cd)
         self.inj_CdA.setVisible(not as_cd)
-        geometry = swirler and self.sw_cd_geom.isChecked()
-        self.inj_CdA.setEnabled(not geometry)
-        self.inj_Cd.setEnabled(not geometry)
-        bore = self.hole_D.si("length")
         cd_tip = (
-            "Worked out from the swirler geometry." if geometry else
-            "Discharge coefficient on the hole or PTC bore. The motor stores this. CdA = Cd × that area." if as_cd else
+            "Discharge coefficient on the hole's area. The motor stores this. CdA = Cd × hole area." if as_cd else
             f"The flow area after losses: a cold flow's water flow ÷ √(2 × 998 kg/m³ × ΔP). Divided by the\n"
-            f"{'PTC bore' if swirler else 'hole'} area it's a Cd of {self.cd():.4f}, which is what the motor file stores."
+            f"hole area it's a Cd of {self.cd():.4f}, which is what the motor file stores."
         )
         self.inj_CdA.setToolTip(cd_tip)
         self.inj_Cd.setToolTip(cd_tip)
-        if geometry and self.sw_D_port.si("length") > 0:
-            cd = self.cd()
-            self.inj_Cd.blockSignals(True)
-            self.inj_Cd.setValue(cd)
-            self.inj_Cd.blockSignals(False)
-            self.inj_CdA.spin.blockSignals(True)
-            self.inj_CdA.set_si(cd * 0.25 * math.pi * bore ** 2, "area")
-            self.inj_CdA.spin.blockSignals(False)
         model = self.inj_model.currentText()
         for w in self._hem_row:
             w.setVisible(model != "SPI")
@@ -825,10 +712,8 @@ class SizingPage(QWidget):
             w.setVisible(model == "Dyer")
         # With a CdA curve, the holes' sizes and Cds don't set the flow; the count and sizes still draw the injector.
         curve = self._curve()
-        for w in (self.holes, self.hole_D, self.ptc_stock, self.sw_ports, self.sw_D_port, self.sw_R_in, self.sw_xi,
-                  self.sw_CdA_meas, self.hem_same):
+        for w in (self.holes, self.hole_D, self.hem_same):
             w.setEnabled(not curve)
-        self._fit_btn.setEnabled(not curve and self.sw_CdA_meas.si("area") > 0)
         self.inj_Cd_HEM.setEnabled(not curve and not self.hem_same.isChecked())
         if self.hem_same.isChecked():
             self.inj_Cd_HEM.blockSignals(True)
@@ -1106,19 +991,8 @@ class SizingPage(QWidget):
         self.const_OF.setValue(float(cfg.get("const_OF") or 1.0))
         self.cstar.setValue(float(cfg.get("cstar_eff") or 100.0))
 
-        self.inj_type.setCurrentText(str(cfg["inj_type"]))
         show(self.hole_D, "inj_D")
-        self.ptc_stock.blockSignals(True)
-        self.ptc_stock.setChecked(bool(cfg.get("ptc_stock")))
-        self.ptc_stock.blockSignals(False)
-        self.sw_xi.setValue(float(cfg.get("sw_xi") or 0.0))
-        self.sw_CdA_meas.set_display(0.0)
-        self._fit_btn.setEnabled(False)
         self.holes.setValue(int(cfg.get("inj_N") or 1))
-        self.sw_ports.setValue(int(cfg["sw_ports"]))
-        show(self.sw_D_port, "sw_D_port")
-        show(self.sw_R_in, "sw_R_in")
-        self.sw_cd_geom.setChecked(bool(cfg["sw_cd_from_geometry"]))
         self.cd_as.setCurrentText("Cd" if cfg.get("inj_cd_as") == "Cd" else "CdA")
         self.inj_Cd.setValue(float(cfg.get("inj_Cd") or 0.0))
         self.inj_CdA.set_si(float(cfg.get("inj_Cd") or 1.0) * 0.25 * math.pi * self.hole_D.si("length") ** 2, "area")
@@ -1178,10 +1052,8 @@ class SizingPage(QWidget):
             **field("prop_rho", self.rho), "prop_a": self.prop_a.value(), "prop_n": self.prop_n.value(),
             "prop_m": self.prop_m.value(), "reg_model": self.reg_model.currentData(), "const_OF": self.const_OF.value(),
             "cstar_eff": self.cstar.value(),
-            "inj_type": self.inj_type.currentText(), **field("inj_D", self.hole_D), "inj_N": self.holes.value(),
-            "inj_Cd": self.cd(), "inj_cd_as": self.cd_as.currentText(), "sw_ports": self.sw_ports.value(), **field("sw_D_port", self.sw_D_port),
-            **field("sw_R_in", self.sw_R_in), "sw_xi": self.sw_xi.value(), "sw_cd_from_geometry": self.sw_cd_geom.isChecked(),
-            "ptc_stock": self.inj_type.currentText() == "Swirler" and self.ptc_stock.isChecked(),
+            **field("inj_D", self.hole_D), "inj_N": self.holes.value(),
+            "inj_Cd": self.cd(), "inj_cd_as": self.cd_as.currentText(),
             "inj_model": self.inj_model.currentText(),
             "inj_Cd_HEM": 0.0 if self.hem_same.isChecked() else self.inj_Cd_HEM.value(),
             "dyer_kappa": self.dyer_kappa.value(),
@@ -1244,7 +1116,6 @@ class SizingPage(QWidget):
             z = size_motor(cfg, self.targets(), grain_tables=self.grain_tables())
         except Exception as exc:  # the motor form can hold any combination; show why sizing can't run
             self._result = self._cfg = None
-            self.swirler_options.update_target(None)
             self.error.setText(str(exc) or type(exc).__name__)
             self.error.setVisible(not self.grain_loading())  # the Grain card says it's loading
             for card in (self.injector, self.nozzle, self.grain, self.performance):
@@ -1259,16 +1130,6 @@ class SizingPage(QWidget):
                                      grain_tables=self.grain_tables())
         except Exception:
             self._built = None
-        self._layout = None
-        if self._solve_port():
-            target = Target(z.inj_CdA, z.mdot_o, z.OF if self._by_length() else None, z.OF_exp, z.ox_liquid, self.holes.value(),
-                            to_si(float(cfg["sw_R_in"]), cfg["sw_R_in_unit"], "length"), self._hole_D(cfg), int(cfg["sw_ports"]),
-                            self.sw_xi.value())
-            try:
-                self._layout = drilled_layout(target, target.exit_D, target.ports)
-            except ValueError as exc:
-                self._port_error = str(exc)
-            self.swirler_options.update_target(target)
         self.error.hide()
         what = "starting chamber pressure" if self._fixed_nozzle() else "chamber pressure target"
         self.limit_warning.setText(f"The {u.text(z.P_cmbr, 'pressure')} {what} is above the "
@@ -1280,19 +1141,17 @@ class SizingPage(QWidget):
 
         t = self.targets()
         holes = self._values()["holes"]
-        solve = self._solve_port()
-        lasts = z.burn_time if solve else z.ox_liquid / (holes * z.flow_per_hole)
+        lasts = z.ox_liquid / (holes * z.flow_per_hole)
         flow, per_hole = u.text(z.mdot_o, "mass_flow", 3), u.text(z.flow_per_hole, "mass_flow", 3)
         dP, P_cmbr = u.text(z.inj_dP, "pressure"), u.text(z.P_cmbr, "pressure")
-        hole, inj_Cd, model = u.text(self._hole_D(cfg), "length"), injector_cd(cfg), cfg.get("inj_model") or "SPI"
-        noun = "swirler" if self._swirler else "hole"
+        hole, model = u.text(self._hole_D(cfg), "length"), cfg.get("inj_model") or "SPI"
         curve = self._curve()
         if curve:
             self.injector.set("Oxidizer flow", flow, f"The flow at the start of the burn, with the CdA curve's "
                                                      f"{u.text(z.inj_CdA, 'area')} at 0 s.")
         elif t.holes:
             self.injector.set("Oxidizer flow", flow,
-                              f"The flow through your {noun}s:\n{noun} count × flow per {noun} = {holes} × {per_hole} = {flow}")
+                              f"The flow through your holes:\nhole count × flow per hole = {holes} × {per_hole} = {flow}")
         elif t.burn_time is None:
             self.injector.set("Oxidizer flow", flow,
                               f"The flow that gives O/F {t.OF:.3g} with the {u.text(cast(float, t.grain_L), 'length')} grain.\n"
@@ -1308,73 +1167,35 @@ class SizingPage(QWidget):
                           "Above about 20%, chamber pressure swings barely change the injector flow,\n"
                           "which keeps the motor from chugging.")
         self.injector.set("Flow per hole", per_hole,
-                          f"Flow through one {hole} {'swirler exit' if self._swirler else 'hole'} at Cd {inj_Cd:.3g} with {dP} across it,\n"
+                          f"Flow through one {hole} hole at Cd {float(cfg['inj_Cd']):.3g} with {dP} across it,\n"
                           f"from the {model} injector model.")
         if t.holes:
-            self.injector.set("Holes", f"{holes}", f"Your {noun} count, from Targets.")
+            self.injector.set("Holes", f"{holes}", "Your hole count.")
         else:
             self.injector.set("Holes", f"{z.holes:.2f} → {holes}",
-                              f"oxidizer flow ÷ flow per {noun} = {flow} ÷ {per_hole} = {z.holes:.2f},\n"
+                              f"oxidizer flow ÷ flow per hole = {flow} ÷ {per_hole} = {z.holes:.2f},\n"
                               f"rounded to {holes}. Apply to motor uses {holes}.")
         cda, cda_now = u.text(z.inj_CdA, "area"), u.text(z.inj_CdA * holes / z.holes, "area")
         if curve:
             self.injector.set("Total CdA", cda, "The CdA curve's value at the start of the burn. The simulation follows the curve.")
         elif t.holes:
-            self.injector.set("Total CdA", cda, f"Cd × area over all your {noun}s. A cold flow measures this directly.")
-        elif solve:
-            self.injector.set("Total CdA", cda, "The Cd × area that gives the oxidizer flow. A cold flow measures this directly.")
+            self.injector.set("Total CdA", cda, "Cd × area over all your holes. A cold flow measures this directly.")
         else:
             self.injector.set("Total CdA", cda,
-                              f"The Cd × area over all {noun}s that gives the oxidizer flow. A cold flow measures this directly.\n"
-                              f"{holes} of your {noun}s give {cda_now}.")
+                              "The Cd × area over all holes that gives the oxidizer flow. A cold flow measures this directly.\n"
+                              f"{holes} of your holes give {cda_now}.")
         if curve:
             self.injector.set("Liquid lasts", f"{lasts:.2f} s",
                               f"liquid oxidizer ÷ starting flow = {u.text(z.ox_liquid, 'mass')} ÷ {flow} = {lasts:.2f} s.\n"
                               "The CdA curve and the cooling tank change the flow, so the full simulation's liquid time differs.")
-        elif solve:
-            self.injector.set("Liquid lasts", f"{lasts:.2f} s",
-                              f"liquid oxidizer ÷ oxidizer flow = {u.text(z.ox_liquid, 'mass')} ÷ {flow} = {lasts:.2f} s.\n"
-                              "The real flow falls as the tank cools, so the full simulation runs a little longer.")
         else:
             self.injector.set("Liquid lasts", f"{lasts:.2f} s",
-                              f"With {holes} {noun}s the flow is {u.text(holes * z.flow_per_hole, 'mass_flow', 3)}, so\n"
+                              f"With {holes} holes the flow is {u.text(holes * z.flow_per_hole, 'mass_flow', 3)}, so\n"
                               f"liquid oxidizer ÷ flow = {u.text(z.ox_liquid, 'mass')} ÷ {u.text(holes * z.flow_per_hole, 'mass_flow', 3)} = {lasts:.2f} s.\n"
                               "The real flow falls as the tank cools, so the full simulation runs a little longer.")
         bore = self.grain_size()[1]
-        if self._swirler:
-            D_port = to_si(float(cfg["sw_D_port"]), cfg["sw_D_port_unit"], "length")
-            R_in = to_si(float(cfg["sw_R_in"]), cfg["sw_R_in_unit"], "length")
-            ports = int(cfg["sw_ports"])
-            if solve:
-                cd = z.inj_CdA / (holes * 0.25 * math.pi * self._hole_D(cfg) ** 2)
-                if self._layout is None:
-                    self.injector.set("Hole drill", "none fits", self._port_error)
-                    self.injector.set("Swirler Cd", "—")
-                else:
-                    D_port = self._layout.port_D
-                    self.injector.set("Hole drill", f"#{self._layout.drill} ({u.text(D_port, 'length')})",
-                                      f"The number drill nearest the port size that gives Cd {cd:.3f} with {ports} ports\n"
-                                      f"{u.text(R_in, 'length')} off the axis, from Abramovich's swirl theory with inlet loss ξ "
-                                      f"{self.sw_xi.value():.2f}.\n"
-                                      "Apply to motor copies it into the swirler.")
-                    self.injector.set("Swirler Cd", f"{self._layout.cd:.3f}",
-                                      f"The drilled swirler's Cd on its {hole} exit. The flow needs {cd:.3f}.")
-            holes_gain, bore_gain = swirl_sensitivity(self._hole_D(cfg), ports, D_port, R_in, self.sw_xi.value())
-            limit = ("Swirler holes" if holes_gain > bore_gain + 0.15 else
-                     "PTC bore" if bore_gain > holes_gain + 0.15 else "Both")
-            self.injector.set("Limits the flow", limit,
-                              f"10% more swirler hole area gives {10 * holes_gain:.1f}% more flow;\n"
-                              f"10% more PTC bore area gives {10 * bore_gain:.1f}% more.\n"
-                              "With little swirl the PTC bore works like a plain hole.")
-            fill = swirl_fill(swirl_A(self._hole_D(cfg), ports, D_port, R_in))
-            ptc = f"stock PTC acting like {hole}" if self.ptc_stock.isChecked() else f"{hole} PTC bore"
-            self.injector.sketch.show_data({
-                "bore": bore, "swirlers": holes,
-                "swirler": {"exit": self._hole_D(cfg), "ports": ports, "port": D_port, "offset": R_in, "fill": fill},
-                "caption": f"{holes} swirler{'s' if holes != 1 else ''}, {ports} holes each, {ptc}"})
-        else:
-            self.injector.sketch.show_data({"bore": bore, "hole": self._hole_D(cfg), "holes": holes,
-                                            "caption": f"{holes} × {hole} holes"})
+        self.injector.sketch.show_data({"bore": bore, "hole": self._hole_D(cfg), "holes": holes,
+                                        "caption": f"{holes} × {hole} holes"})
         end = f" → {from_si(z.port_D_end, u.length, 'length'):.3g}" if math.isfinite(z.port_D_end) else ""
         g = self.grain_geom
         if self._stl() and g is not None:
@@ -1455,9 +1276,7 @@ class SizingPage(QWidget):
         u, v = self._get_units(), self._values()
         pairs = [("throat", u.text(self.throat_D.si("length"), "length"), u.text(v["throat_D"], "length")),
                  ("expansion ratio", f"{self.noz_ER.value():.2f}", f"{v['ER']:.2f}"),
-                 ("swirlers" if self._swirler else "holes", str(self.holes.value()), str(v["holes"]))]
-        if v["sw_D_port"]:
-            pairs.append(("swirler holes", u.text(self.sw_D_port.si("length"), "length"), u.text(v["sw_D_port"], "length")))
+                 ("holes", str(self.holes.value()), str(v["holes"]))]
         if math.isfinite(v["grain_L"]) and not self._by_length():
             pairs.append(("grain", u.text(self.grain_L.si("length"), "length"), u.text(v["grain_L"], "length")))
         return [f"{name} {old} → {new}" for name, old, new in pairs if old != new]
@@ -1526,18 +1345,11 @@ class SizingPage(QWidget):
         for card in (self.injector, self.nozzle, self.grain):
             card.sketch.set_theme(name)
 
-    def _on_layout_picked(self, ports: int):
-        """Use a layout's hole count; the injector then shows its drill."""
-        self.sw_ports.setValue(ports)
-
     def cd(self) -> float:
-        """The Cd on the hole or PTC bore: from the swirler geometry, a typed Cd, or the typed CdA ÷ that area."""
-        bore, D_port = self.hole_D.si("length"), self.sw_D_port.si("length")
-        if self._swirler and self.sw_cd_geom.isChecked() and D_port > 0:
-            return swirl_cd(bore, self.sw_ports.value(), D_port, self.sw_R_in.si("length"), self.sw_xi.value())
+        """The Cd on the hole: typed in, or the typed CdA ÷ the hole's area."""
         if self.cd_as.currentText() == "Cd":
             return self.inj_Cd.value()
-        area = 0.25 * math.pi * bore ** 2
+        area = 0.25 * math.pi * self.hole_D.si("length") ** 2
         return self.inj_CdA.si("area") / area if area > 0 else 0.0
 
     def _on_tank_length(self, *_):
@@ -1567,7 +1379,7 @@ class SizingPage(QWidget):
 
     def _on_cd_mode(self, *_):
         """Switch the injector entry between CdA and Cd without changing the flow."""
-        if not self._loading and not (self._swirler and self.sw_cd_geom.isChecked()):
+        if not self._loading:
             area = 0.25 * math.pi * self.hole_D.si("length") ** 2
             if self.cd_as.currentText() == "Cd" and area > 0:
                 self.inj_Cd.blockSignals(True)
@@ -1577,38 +1389,17 @@ class SizingPage(QWidget):
                 self.inj_CdA.set_si(self.inj_Cd.value() * area, "area")
         self._on_motor_edited()
 
-    def _on_ptc_stock(self, stock: bool):
-        if stock:
-            self.hole_D.set_si(STOCK_PTC_D, "length")
-        self._on_motor_edited()
-
-    def _on_fit(self):
-        """Fit the stock PTC's size or the inlet loss to one swirler's measured CdA."""
-        cda = self.sw_CdA_meas.si("area")
-        geometry = (self.sw_ports.value(), self.sw_D_port.si("length"), self.sw_R_in.si("length"))
-        try:
-            if self.ptc_stock.isChecked():
-                self.hole_D.set_si(swirl_exit_D(cda, *geometry, self.sw_xi.value()), "length")
-            else:
-                self.sw_xi.setValue(swirl_xi(cda, self.hole_D.si("length"), *geometry))
-        except ValueError as exc:
-            QMessageBox.information(self, "Fit", str(exc))
-            return
-        self.sw_cd_geom.setChecked(True)  # the fitted theory sets the Cd from here on
-        self._on_motor_edited()
-
     def _values(self) -> dict:
         z, t = cast(Sizing, self._result), self.targets()
         return {
             "throat_D": self.throat_D.si("length") if self._fixed_nozzle() else z.throat_D,
             "ER": z.ER,
-            "holes": t.holes or (self.holes.value() if self._solve_port() else max(1, round(z.holes))),
-            "sw_D_port": self._layout.port_D if self._layout else None,
+            "holes": t.holes or max(1, round(z.holes)),
             "grain_L": z.grain_L,
         }
 
     def apply(self):
-        """Make the sized throat, expansion ratio, hole count, swirler holes and grain length the motor's."""
+        """Make the sized throat, expansion ratio, hole count and grain length the motor's."""
         if self._result is None:
             return
         v = self._values()
@@ -1616,8 +1407,6 @@ class SizingPage(QWidget):
         self.throat_D.set_si(v["throat_D"], "length")
         self.noz_ER.setValue(v["ER"])
         self.holes.setValue(v["holes"])
-        if v["sw_D_port"]:
-            self.sw_D_port.set_si(v["sw_D_port"], "length")
         if math.isfinite(v["grain_L"]) and not self._by_length():
             self.grain_L.set_si(v["grain_L"], "length")
         self._loading = False

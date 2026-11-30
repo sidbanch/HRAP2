@@ -325,6 +325,7 @@ class Card(QFrame):
                 row.addWidget(sketch, 0, Qt.AlignmentFlag.AlignTop)
             if inputs is not None:  # editable settings between the drawing and the results they give
                 row.addLayout(inputs, 1)
+                inputs.setAlignment(Qt.AlignmentFlag.AlignTop)
                 divider = QFrame()
                 divider.setFrameShape(QFrame.Shape.VLine)
                 divider.setObjectName("cardDivider")

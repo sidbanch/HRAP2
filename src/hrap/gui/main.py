@@ -164,14 +164,12 @@ class SimRun:
 # Readable names for the settings a run's "what changed" mentions most; others show their file key.
 _SETTING_NAMES = {
     "tnk_cond": "tank temp", "fill": "fill", "tnk_V": "tank volume", "noz_thrt": "throat", "noz_ex": "expansion ratio",
-    "inj_D": "injector bore", "inj_N": "injectors", "grn_L": "grain length", "grn_ID": "starting port",
+    "inj_D": "hole diameter", "inj_N": "injector holes", "grn_L": "grain length", "grn_ID": "starting port",
     "grn_OD": "grain OD", "prop_a": "burn rate a", "prop_n": "burn rate n", "cstar_eff": "C* eff", "const_OF": "O/F",
     "reg_model": "fuel flow", "inj_model": "flow model", "grn_shape": "grain shape", "grn_stl": "STL",
     "grn_stl_voxel": "cube size", "grn_ends_burn": "ends burn",
-    "sw_ports": "swirler holes", "sw_D_port": "swirler hole", "sw_R_in": "hole offset", "sw_xi": "inlet loss",
-    "noz_eff": "nozzle eff", "solve_tank_cooling": "tank mass and energy", "inj_type": "injector type",
-    "cmbr_L": "TCA length", "tnk_L": "tank length",
-    "sw_cd_from_geometry": "Cd from geometry", "ptc_stock": "stock PTC", "ox_fluid": "oxidizer fluid",
+    "noz_eff": "nozzle eff", "solve_tank_cooling": "tank mass and energy", "cmbr_L": "TCA length", "tnk_L": "tank length",
+    "ox_fluid": "oxidizer fluid",
     "enabled": "advanced options", "live_chem": "live chemistry", "dt": "timestep", "t_max": "max run time",
 }
 _SETTING_UNITS = {"tnk_cond": "T_tnk_unit", "grn_stl_voxel": "grn_stl_unit"}  # where a setting's unit lives, when not at "<key>_unit"
@@ -671,11 +669,7 @@ class MainWindow(QMainWindow):
     def _update_motor_summary(self):
         """Say which motor runs, and what the Motor tab's sizing would still change about it."""
         sp, u = self.sizing_page, self.display_units
-        n = sp.holes.value()
-        if sp.inj_type.currentText() == "Swirler":
-            injector = f"{n} swirler{'s' if n != 1 else ''} ({sp.sw_ports.value()} × {u.text(sp.sw_D_port.si('length'), 'length')} holes)"
-        else:
-            injector = f"{n} × {u.text(sp.hole_D.si('length'), 'length')} holes"
+        injector = f"{sp.holes.value()} × {u.text(sp.hole_D.si('length'), 'length')} holes"
         if (curve := sp.injector_curve()) is not None:
             injector = "injector CdA from its table"
             if rows := sorted(row for row in curve if None not in row):
@@ -917,9 +911,8 @@ class MainWindow(QMainWindow):
             ("Mass", f"{u.text(m_o, 'mass', 3)} ({100.0 * fill:.0f}%)"),
             ("Temperature", u.text(T, "temperature", 3)),
         ))
-        swirler = sp.inj_type.currentText() == "Swirler"
         inj_card = ("Injector", (
-            ("Swirlers" if swirler else "Holes", f"{inj_N} × Ø{u.text(inj_D, 'length', 3)}"),
+            ("Holes", f"{inj_N} × Ø{u.text(inj_D, 'length', 3)}"),
             (("CdA", u.text(inj_CdA, "area", 3) if math.isfinite(inj_CdA) else "—") if sp.injector_curve() is not None else
              ("Cd", f"{inj_Cd:.3g}")),
             ("Area", u.text(inj_A, "area", 3)),

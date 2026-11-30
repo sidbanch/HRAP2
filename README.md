@@ -27,7 +27,7 @@ Motor files are JSON, and hold the Motor tab's Sizing settings and targets too. 
 
 Holds the whole motor: tank, fuel, injector, grain and nozzle, and shows its state at the start of the burn (flows, O/F, chamber pressure, thrust), using the same injector, combustion and nozzle math as the simulation.
 
-The Injector, Grain and Nozzle cards each have a **Sizing** setting. **Manual**, the part is what you enter. Set **For** a target instead, the card works out the part that meets it, and **Apply to motor** makes the sized throat, expansion ratio, hole count, swirler holes and grain length the motor's. A motor file without saved Sizing settings opens with every part manual.
+The Injector, Grain and Nozzle cards each have a **Sizing** setting. **Manual**, the part is what you enter. Set **For** a target instead, the card works out the part that meets it, and **Apply to motor** makes the sized throat, expansion ratio, hole count and grain length the motor's. A motor file without saved Sizing settings opens with every part manual.
 
 **Fuel: Fuel flow** is **Burn-rate law** (HRAP's Shifting OF), where the grain burns back at a × G^n and the O/F drifts as the port opens, or **Fixed O/F** (Constant OF), which holds the O/F you type and ignores the burn rate. Use Fixed O/F only without burn-rate data. With it, nothing can be sized for an O/F.
 
@@ -37,13 +37,13 @@ Motor files that give the tank by length, starting pressure or oxidizer mass, or
 
 | Sizing | You give | It gives |
 | --- | --- | --- |
-| Manual | hole or swirler count and geometry | the flow |
+| Manual | hole count, size and Cd | the flow |
 | For liquid burn time | how long the liquid should last | flow = liquid in the tank ÷ burn time |
 | For O/F | a starting O/F, with the grain length you enter | the flow that gives that O/F |
 
 Every mode shows **Total CdA**: the Cd × area the injector needs for that flow at this ΔP. Compare it with a cold-flow result. If the cold flow gives Cd on the exit area, Cd × exit area is the CdA.
 
-A manual injector takes its **CdA per hole** (or per swirler): a cold flow's water flow ÷ √(2 × 998 kg/m³ × ΔP). The motor file stores it as a Cd on the hole or PTC bore.
+The injector is entered, not modeled: hole count, hole diameter and **CdA per hole** (or **Cd per hole**), measured in a cold flow (water flow ÷ √(2 × 998 kg/m³ × ΔP)) or fitted to a hot fire. For swirlers, enter each swirler as one hole the size of the bore it flows out through, with its measured Cd. The motor file stores a Cd on the hole's area.
 
 **Injector flow: Changes over the burn** swaps the CdA per hole for a table of time (s) against the whole injector's CdA, to reproduce a fire whose injector flow changed as it burned. Nobody knows ahead of time how an injector will change, so it's for matching a past fire, not for designing one.
 
@@ -54,24 +54,6 @@ A manual injector takes its **CdA per hole** (or per swirler): a cold flow's wat
 - Motor files store it as `"inj_cda_curve": [[time, CdA], …]` with its `"inj_cda_curve_unit"`. Without it the injector is constant.
 
 **Grain: Sizing** For O/F gives a grain length; Manual gives an O/F. **Nozzle: Sizing** For chamber pressure gives the throat and expansion ratio for a chamber pressure target; Manual uses the nozzle's own and gives the chamber pressure.
-
-### Swirl injectors
-
-Set the injector **Type** to **Swirler** for tangential-port swirlers. **From geometry** estimates the Cd from the exit, port count, port size and port offset with Abramovich's ideal swirl theory ([below](#how-the-swirl-model-works)).
-
-Sized **For liquid burn time** or **For O/F**, the page works backwards to a swirler instead:
-
-- **Inlet port diameter:** the port size that gives the needed CdA, for the exit, port count and offset you enter.
-- **Swirler layouts:** drillable options for a list of exits and port counts, rounded to real number drills, with the starting O/F and flow each one gives. Click a row to load it.
-
-Two settings tune the theory to measurements:
-
-- **Inlet loss (ξ):** pressure lost entering the swirler holes (Bazarov). 0 is the ideal theory, which flows the most, so holes sized with it come out small; a sharp drilled hole is about 1.4. It matters most for small holes, and a cold flow of the swirler fits it.
-- **Stock PTC acts like:** with **Stock** ticked, the PTC bore is the clean hole a stock 1/4" PTC flows like. Its tube stop and collet restrict more than its 0.188" hex. The default, 0.118", is a very rough estimate, marked "(rough)" until you change it: it's the size that makes HPS01-1's four swirlers run out of liquid at 5.8 s in the fire video, from one video timing, a guessed 0.10" hole offset and assumed flow settings (Dyer κ 1, burn-rate law, tank cooling, and the tube's measured 3.655" bore; SPI and a fixed O/F 6 give 0.100"). A cold flow of a bare stock PTC replaces it.
-
-**Measured CdA → Fit** sets one of them from one swirler's cold-flow CdA (water flow ÷ √(2 × 998 kg/m³ × ΔP)): with **Stock** ticked it solves what the PTC acts like, with a bored PTC it solves ξ. One measurement fits one of the two, so flow a bare stock PTC too before trusting both.
-
-Until a cold flow fits them, drill the listed size and open the holes up a drill size if the part flows low.
 
 ## Simulation tab
 
@@ -106,7 +88,7 @@ Options that change the default MATLAB model:
 - Every sweep is kept in the **Runs** list and saved as `sweep 1.json`, … in the motor's `runs` folder, like Simulation runs, with each case's numbers but not its curves. **Load…** sets up the sweep from a sweep file to run it again. **CSV…** writes all case summaries in the current display units and labels incomplete batches as partial.
 - **Stop** finishes only cases already running; it queues no more. Closing the app waits for those workers too.
 
-Sweep O/F is total oxidizer mass divided by fuel mass during the simulated liquid phase. If a run ends before liquid runout, the runout cell says **Not reached** and O/F covers only the part simulated. Fuel depletion checks the existing straight cylindrical port model. Varying injector CdA overrides the geometry-derived Cd or a CdA curve, and uses the same Cd for SPI and HEM. Changing grain length keeps dry masses unchanged.
+Sweep O/F is total oxidizer mass divided by fuel mass during the simulated liquid phase. If a run ends before liquid runout, the runout cell says **Not reached** and O/F covers only the part simulated. Fuel depletion checks the existing straight cylindrical port model. Varying injector CdA overrides a CdA curve, and uses the same Cd for SPI and HEM. Changing grain length keeps dry masses unchanged.
 
 ## Mass & export tab
 
@@ -131,28 +113,12 @@ hrap-sweep motor.json --throat 0.3:0.5:5 --cda 0.01:0.04:7   # throat × total i
 hrap-compare motor.json golden.csv                        # compare against a saved MATLAB trace
 ```
 
-## How the swirl model works
-
-The spin leaves an empty air core down the exit, so liquid only flows through a ring around it. More swirl makes a bigger core and a lower Cd:
-
-```
-A  = port offset × exit radius ÷ (port count × port radius²)    swirl number
-A  = (1 − φ) · √2 ÷ φ^1.5                                         φ = share of the exit filled with liquid
-Cd = φ · √(φ ÷ (2 − φ))                                           Cd on the exit area
-```
-
-| A | 0.5 | 1 | 2 | 4 | 8 |
-| --- | --- | --- | --- | --- | --- |
-| Cd | 0.60 | 0.44 | 0.29 | 0.18 | 0.10 |
-
-Ports farther off the axis, a bigger exit, or less total port area mean more swirl. More or bigger ports mean less. The exit is the narrowest point after the ports: on HCAT's plug-and-push-to-connect injector, that's the push-to-connect fitting's bore.
-
 ## Code layout
 
 | Folder | What's in it |
 | --- | --- |
-| [`src/hrap/gui/`](src/hrap/gui/) | The desktop app: `main.py` (window, Simulation and Mass tabs), `sizing.py`, `study.py` (Sweep tab), `runs.py` (run files), `flight.py` (Flight tab), `swirler_options.py` |
-| [`src/hrap/engine/`](src/hrap/engine/) | Tank, injector, grain, combustion, nozzle and the burn loop (`sim.py`); sizing (`sizing.py`) and the swirl model (`swirl.py`) |
+| [`src/hrap/gui/`](src/hrap/gui/) | The desktop app: `main.py` (window, Simulation and Mass tabs), `sizing.py`, `study.py` (Sweep tab), `runs.py` (run files), `flight.py` (Flight tab) |
+| [`src/hrap/engine/`](src/hrap/engine/) | Tank, injector, grain, combustion, nozzle and the burn loop (`sim.py`); and sizing (`sizing.py`) |
 | [`src/hrap/io/`](src/hrap/io/) | Motor files, units, propellant data and exports; `openrocket.py` and its worker process fly motors in an installed OpenRocket |
 | [`src/hrap/advanced/`](src/hrap/advanced/) | Opt-in chemistry, fluid, injector and grain models |
 | [`src/hrap/resources/`](src/hrap/resources/) | Propellant tables and example motors |
